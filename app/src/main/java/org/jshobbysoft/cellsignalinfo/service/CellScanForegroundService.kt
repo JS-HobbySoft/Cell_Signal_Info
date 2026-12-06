@@ -12,7 +12,6 @@ import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -41,14 +40,20 @@ class CellScanForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                try {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                } catch (_: Exception) {}
                 return START_NOT_STICKY
             }
             else -> {
-                val notification = createNotification("Cell Signal Info scanning in background...")
-                startForeground(NOTIFICATION_ID, notification)
-                startScanningBackground()
+                try {
+                    val notification = createNotification("Cell Signal Info scanning in background...")
+                    startForeground(NOTIFICATION_ID, notification)
+                    startScanningBackground()
+                } catch (_: Exception) {
+                    // Prevent any SecurityException or ForegroundServiceStartNotAllowedException on Android 14+
+                }
             }
         }
         return START_STICKY
@@ -67,17 +72,15 @@ class CellScanForegroundService : Service() {
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Cell Signal Background Scan",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Keeps cell signal tower scanning active in the background"
-            }
-            val manager = getSystemService(NotificationManager::class.java)
-            manager?.createNotificationChannel(channel)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Cell Signal Background Scan",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Keeps cell signal tower scanning active in the background"
         }
+        val manager = getSystemService(NotificationManager::class.java)
+        manager?.createNotificationChannel(channel)
     }
 
     private fun createNotification(message: String): Notification {
@@ -102,6 +105,8 @@ class CellScanForegroundService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        serviceJob.cancel()
+        try {
+            serviceJob.cancel()
+        } catch (_: Exception) {}
     }
 }

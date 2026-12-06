@@ -43,12 +43,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var scanJob: Job? = null
 
     init {
-        startForegroundService()
+        // Only start foreground service if permissions are already granted at startup
+        if (cellScanner.hasPermissions()) {
+            startForegroundService()
+        }
         startScanningLoop()
         observeBackgroundTowers()
     }
 
     private fun startForegroundService() {
+        if (!cellScanner.hasPermissions()) return
         val intent = Intent(getApplication(), CellScanForegroundService::class.java).apply {
             action = CellScanForegroundService.ACTION_START
         }

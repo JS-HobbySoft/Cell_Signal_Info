@@ -1,0 +1,27 @@
+# Cell Signal Info ProGuard / R8 Keep Rules to prevent startup and runtime crashes
+
+# Keep all app classes, models, view models, services, and parsers
+-keep class org.jshobbysoft.cellsignalinfo.** { *; }
+
+# Keep model fields and methods for reflection and UI binding
+-keepclassmembers class org.jshobbysoft.cellsignalinfo.model.** {
+    <fields>;
+    <methods>;
+}
+
+# Keep Foreground Services and Receivers
+-keep public class org.jshobbysoft.cellsignalinfo.service.** {
+    public <init>();
+    public *;
+}
+
+# Keep ViewModels and UI state holders
+-keep public class org.jshobbysoft.cellsignalinfo.ui.** extends androidx.lifecycle.ViewModel {
+    public <init>();
+    public *;
+}
+
+# Keep Assets and HTML parsing logic
+-keepclassmembers class org.jshobbysoft.cellsignalinfo.data.MccMncParser {
+    *;
+}

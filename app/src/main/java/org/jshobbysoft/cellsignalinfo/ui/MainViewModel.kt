@@ -43,10 +43,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var scanJob: Job? = null
 
     init {
-        // Only start foreground service if permissions are already granted at startup
-        if (cellScanner.hasPermissions()) {
-            startForegroundService()
-        }
         startScanningLoop()
         observeBackgroundTowers()
     }

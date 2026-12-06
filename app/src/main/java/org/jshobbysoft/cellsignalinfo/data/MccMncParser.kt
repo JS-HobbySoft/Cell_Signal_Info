@@ -2,19 +2,23 @@ package org.jshobbysoft.cellsignalinfo.data
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.io.BufferedReader
 import java.io.InputStreamReader
-import java.util.regex.Pattern
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Parser for the mcc-mnc.html Wikipedia dump saved in assets.
- * Maps (MCC, MNC) combinations to Network Provider names (Brand or Operator).
+ * Loaded asynchronously on Dispatchers.IO to prevent startup ANR / main-thread blocking crashes.
  */
 object MccMncParser {
 
     private const val TAG = "MccMncParser"
     private val mccMncMap = mutableMapOf<String, String>()
     private var isLoaded = false
+    private val isInitializing = AtomicBoolean(false)
 
     // Fallback dictionary for common carrier codes to ensure instantaneous match
     private val fallbackMap = mapOf(
@@ -37,43 +41,48 @@ object MccMncParser {
         "262-03" to "Telefónica O2 Germany"
     )
 
+    init {
+        // Pre-populate fallbacks immediately
+        for ((key, name) in fallbackMap) {
+            mccMncMap[key] = name
+        }
+    }
+
     fun loadIfNeeded(context: Context) {
-        if (isLoaded) return
+        if (isLoaded || isInitializing.get()) return
+        if (isInitializing.compareAndSet(false, true)) {
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val appContext = context.applicationContext
+                    appContext.assets.open("mcc-mnc.html").use { inputStream ->
+                        val reader = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8))
+                        val htmlLinePattern = java.util.regex.Pattern.compile("<td>(\\d{3})<td>(\\d{2,3})<td>(.*)", java.util.regex.Pattern.CASE_INSENSITIVE)
 
-        try {
-            context.assets.open("mcc-mnc.html").use { inputStream ->
-                val reader = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8))
-                val rowPattern = Pattern.compile("<td>(\\d{3})</td>\\s*<td>(\\d{2,3})</td>|<td>(\\d{3})<td>(\\d{2,3})<td>", Pattern.CASE_INSENSITIVE)
-                val htmlLinePattern = Pattern.compile("<td>(\\d{3})<td>(\\d{2,3})<td>(.*)", Pattern.CASE_INSENSITIVE)
+                        reader.forEachLine { line ->
+                            if (line.contains("<td>")) {
+                                val matcher = htmlLinePattern.matcher(line)
+                                if (matcher.find()) {
+                                    val mcc = matcher.group(1)
+                                    val mnc = matcher.group(2)
+                                    val remainder = matcher.group(3) ?: ""
 
-                reader.forEachLine { line ->
-                    if (line.contains("<td>")) {
-                        val matcher = htmlLinePattern.matcher(line)
-                        if (matcher.find()) {
-                            val mcc = matcher.group(1)
-                            val mnc = matcher.group(2)
-                            val remainder = matcher.group(3) ?: ""
-
-                            val name = extractOperatorName(remainder)
-                            if (mcc != null && mnc != null && name.isNotBlank()) {
-                                addMapping(mcc, mnc, name)
+                                    val name = extractOperatorName(remainder)
+                                    if (mcc != null && mnc != null && name.isNotBlank()) {
+                                        addMapping(mcc, mnc, name)
+                                    }
+                                }
                             }
                         }
                     }
+                    isLoaded = true
+                    Log.d(TAG, "Successfully loaded ${mccMncMap.size} MCC-MNC entries asynchronously")
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to parse mcc-mnc.html asynchronously", e)
+                } finally {
+                    isInitializing.set(false)
                 }
             }
-            Log.d(TAG, "Successfully loaded ${mccMncMap.size} MCC-MNC entries from assets/mcc-mnc.html")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse mcc-mnc.html from assets", e)
         }
-
-        // Add fallbacks if missing
-        for ((key, name) in fallbackMap) {
-            if (!mccMncMap.containsKey(key)) {
-                mccMncMap[key] = name
-            }
-        }
-        isLoaded = true
     }
 
     private fun addMapping(mcc: String, mnc: String, name: String) {
@@ -84,20 +93,20 @@ object MccMncParser {
         val keyFormatted = "$mcc-$mnc"
         val keyRaw = "$mcc$mnc"
 
-        if (!mccMncMap.containsKey(keyStandard)) mccMncMap[keyStandard] = name
-        if (!mccMncMap.containsKey(keyFormatted)) mccMncMap[keyFormatted] = name
-        if (!mccMncMap.containsKey(keyRaw)) mccMncMap[keyRaw] = name
+        synchronized(mccMncMap) {
+            if (!mccMncMap.containsKey(keyStandard)) mccMncMap[keyStandard] = name
+            if (!mccMncMap.containsKey(keyFormatted)) mccMncMap[keyFormatted] = name
+            if (!mccMncMap.containsKey(keyRaw)) mccMncMap[keyRaw] = name
 
-        // Also add trimmed 0s key if MNC has leading zero (e.g. 050 -> 50)
-        val mncTrimmed = mnc.trimStart('0')
-        if (mncTrimmed.isNotEmpty()) {
-            val keyTrimmed = "$mcc-$mncTrimmed"
-            if (!mccMncMap.containsKey(keyTrimmed)) mccMncMap[keyTrimmed] = name
+            val mncTrimmed = mnc.trimStart('0')
+            if (mncTrimmed.isNotEmpty()) {
+                val keyTrimmed = "$mcc-$mncTrimmed"
+                if (!mccMncMap.containsKey(keyTrimmed)) mccMncMap[keyTrimmed] = name
+            }
         }
     }
 
     private fun extractOperatorName(htmlSnippet: String): String {
-        // Split by <td> tags to get Brand (index 0) and Operator (index 1)
         val cells = htmlSnippet.split("<td>")
         for (cell in cells) {
             val clean = cleanHtml(cell)
@@ -110,13 +119,11 @@ object MccMncParser {
 
     private fun cleanHtml(raw: String): String {
         var text = raw
-        // Remove <tr> </tr> and tail tags
         val endTdIndex = text.indexOf("</td>")
         if (endTdIndex != -1) text = text.substring(0, endTdIndex)
         val endTrIndex = text.indexOf("</tr>")
         if (endTrIndex != -1) text = text.substring(0, endTrIndex)
 
-        // Strip HTML tags e.g. <a ...>, <sup>...</sup>
         text = text.replaceAll("<sup[^>]*>.*?</sup>", "")
         text = text.replaceAll("<[^>]+>", "")
         text = text.replace("&amp;", "&")
@@ -145,12 +152,14 @@ object MccMncParser {
         val keyRaw = "$mcc$mnc"
         val keyTrimmed = "$mcc-${mnc.trimStart('0')}"
 
-        return mccMncMap[keyStandard]
-            ?: mccMncMap[keyFormatted]
-            ?: mccMncMap[keyTrimmed]
-            ?: mccMncMap[keyRaw]
-            ?: fallbackMap[keyStandard]
-            ?: fallbackMap[keyFormatted]
+        synchronized(mccMncMap) {
+            return mccMncMap[keyStandard]
+                ?: mccMncMap[keyFormatted]
+                ?: mccMncMap[keyTrimmed]
+                ?: mccMncMap[keyRaw]
+                ?: fallbackMap[keyStandard]
+                ?: fallbackMap[keyFormatted]
+        }
     }
 
     private fun String?.isNull_or_blank(): Boolean {

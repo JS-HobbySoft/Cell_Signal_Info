@@ -1,4 +1,4 @@
-# Comprehensive ProGuard / R8 Keep Rules for Release APKs
+# ProGuard / R8 Keep Rules for Release APKs
 
 -keep class org.jshobbysoft.cellsignalinfo.** { *; }
 -keepclassmembers class org.jshobbysoft.cellsignalinfo.** { *; }
